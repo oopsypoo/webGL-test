@@ -73,6 +73,19 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 
+const navigationKeys = new Set();
+const navigationSpeed = 7.5;
+window.addEventListener("keydown", (event) => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+  const target = event.target;
+  if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+  event.preventDefault();
+  navigationKeys.add(event.key);
+});
+window.addEventListener("keyup", (event) => navigationKeys.delete(event.key));
+window.addEventListener("blur", () => navigationKeys.clear());
+
+
 const transformControls = new TransformControls(camera, renderer.domElement);
 transformControls.setMode("translate");
 transformControls.enabled = false;
@@ -80,6 +93,27 @@ scene.add(transformControls.getHelper());
 transformControls.addEventListener("dragging-changed", (event) => {
   controls.enabled = !event.value;
 });
+
+function moveCameraWithArrowKeys(delta) {
+  if (navigationKeys.size === 0 || transformControls.dragging) return;
+
+  const forward = controls.target.clone().sub(camera.position);
+  forward.y = 0;
+  if (forward.lengthSq() < 1e-8) return;
+  forward.normalize();
+  const right = forward.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
+  const movement = new THREE.Vector3();
+
+  if (navigationKeys.has("ArrowUp")) movement.add(forward);
+  if (navigationKeys.has("ArrowDown")) movement.sub(forward);
+  if (navigationKeys.has("ArrowRight")) movement.add(right);
+  if (navigationKeys.has("ArrowLeft")) movement.sub(right);
+  if (movement.lengthSq() === 0) return;
+
+  movement.normalize().multiplyScalar(navigationSpeed * delta);
+  camera.position.add(movement);
+  controls.target.add(movement);
+}
 
 const modes = [
   ["mammoth", "Mammoth"],
@@ -101,7 +135,7 @@ panel.innerHTML = '<h1></h1><p></p><p class="status"></p>';
 document.body.appendChild(panel);
 const hint = document.createElement("div");
 hint.className = "hint";
-hint.textContent = "Drag to orbit · Scroll to zoom";
+hint.textContent = "Drag to orbit · Scroll to zoom · Arrow keys to move";
 document.body.appendChild(hint);
 const editorPanel = document.createElement("aside");
 editorPanel.className = "editor-panel";
@@ -249,12 +283,12 @@ function setPanel(mode, status = descriptions[mode][2]) {
   resetButton.hidden = mode !== "physics";
   editorPanel.hidden = mode !== "textureLab";
   hint.textContent = mode === "textureLab"
-    ? "Select object · Drag gizmo to transform · Drag empty space to orbit"
+    ? "Select object · Drag gizmo to transform · Drag empty space to orbit · Arrow keys to move"
     : mode === "flow" || mode === "workspace"
-      ? "Click an object · Drag to orbit · Scroll to zoom"
+      ? "Click an object · Drag to orbit · Scroll to zoom · Arrow keys to move"
       : mode === "physics"
-      ? "Watch collisions · Drag to orbit · Scroll to zoom"
-      : "Drag to orbit · Scroll to zoom";
+      ? "Watch collisions · Drag to orbit · Scroll to zoom · Arrow keys to move"
+      : "Drag to orbit · Scroll to zoom · Arrow keys to move";
 }
 
 function makeLabel(text, color = "#eaf0ff") {
@@ -1587,6 +1621,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 function animate(time) {
   const seconds = time * 0.001;
   const frameDelta = previousFrameTime === 0 ? 1 / 60 : Math.min((time - previousFrameTime) / 1000, 0.05);
+  moveCameraWithArrowKeys(frameDelta);
   controls.update();
   if (currentMode === "physics" && physicsWorld) {
     const delta = previousFrameTime === 0 ? physicsStep : Math.min((time - previousFrameTime) / 1000, 0.05);
