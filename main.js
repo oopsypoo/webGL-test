@@ -75,12 +75,30 @@ controls.dampingFactor = 0.06;
 
 const navigationKeys = new Set();
 const navigationSpeed = 7.5;
+let pointerOverCanvas = false;
+renderer.domElement.addEventListener("pointerenter", () => {
+  pointerOverCanvas = true;
+});
+renderer.domElement.addEventListener("pointerleave", () => {
+  pointerOverCanvas = false;
+  navigationKeys.clear();
+});
 window.addEventListener("keydown", (event) => {
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
   const target = event.target;
   if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
-  event.preventDefault();
-  navigationKeys.add(event.key);
+
+  if (pointerOverCanvas) {
+    event.preventDefault();
+    navigationKeys.add(event.key);
+    return;
+  }
+
+  navigationKeys.delete(event.key);
+  if ((event.key === "ArrowUp" || event.key === "ArrowDown") && editorPanel.matches(":hover")) {
+    event.preventDefault();
+    editorPanel.scrollTop += event.key === "ArrowDown" ? 48 : -48;
+  }
 });
 window.addEventListener("keyup", (event) => navigationKeys.delete(event.key));
 window.addEventListener("blur", () => navigationKeys.clear());
@@ -283,7 +301,7 @@ function setPanel(mode, status = descriptions[mode][2]) {
   resetButton.hidden = mode !== "physics";
   editorPanel.hidden = mode !== "textureLab";
   hint.textContent = mode === "textureLab"
-    ? "Select object · Drag gizmo to transform · Drag empty space to orbit · Arrow keys to move"
+    ? "Select object · Drag gizmo to transform · Drag empty space to orbit · Arrow keys move over scene, scroll panel over controls"
     : mode === "flow" || mode === "workspace"
       ? "Click an object · Drag to orbit · Scroll to zoom · Arrow keys to move"
       : mode === "physics"
