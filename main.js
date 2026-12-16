@@ -117,18 +117,28 @@ editorPanel.innerHTML = `
     <button type="button" data-shape="plane">＋ Card</button>
   </div>
   <h2>Connect objects with a Rapier joint</h2>
-  <p>Choose a joint, start connecting, then click two objects. They will be linked and released into physics.</p>
+  <p>Choose a joint and connect two objects, or select a room surface and attach one object to it. Attached objects enter Rapier physics.</p>
   <div class="joint-setup">
     <select aria-label="Joint type">
       <option value="fixed">Fixed · rigid link</option>
       <option value="revolute">Hinge · rotate</option>
       <option value="spherical">Ball · pivot freely</option>
-      <option value="prismatic">Slider · slide on X</option>
+      <option value="prismatic">Slider · slide on X (red axis)</option>
     </select>
     <button type="button" data-action="joint-mode">Connect two</button>
     <button type="button" data-action="joint-cancel" hidden>Cancel</button>
   </div>
-  <p class="joint-status" aria-live="polite">Choose a type to experiment.</p>
+  <div class="editor-row">
+    <select data-attach-surface aria-label="Room surface for fixed attachment">
+      <option value="floor">Attach to floor</option>
+      <option value="back">Attach to back wall (−Z)</option>
+      <option value="left">Attach to left wall (−X)</option>
+      <option value="right">Attach to right wall (+X)</option>
+    </select>
+    <button type="button" data-action="attach-room">Attach to surface</button>
+  </div>
+  <p class="joint-status" aria-live="polite">Choose a type to experiment. Slider moves along world X (red).</p>
+  <p>Axes: <span style="color:#ff5b5b">X</span> · <span style="color:#62e58a">Y</span> · <span style="color:#58aaff">Z</span>. A small axis marker is on the floor.</p>
   <h2>Choose an image / texture</h2>
   <div class="texture-list"></div>
   <div class="editor-row"><input type="file" accept="image/png,image/jpeg,image/webp" aria-label="Load a PNG or JPG texture"></div>
@@ -207,6 +217,7 @@ let texturePhysicsAccumulator = 0;
 let textureJoints = [];
 let jointSelectionActive = false;
 let jointFirstObject = null;
+let jointSelectionTarget = "objects";
 let selectedTextureObject = null;
 let selectedTextureKey = "colorful";
 let textureLibrary = new Map();
@@ -565,7 +576,7 @@ function applyTexture(object, texture) {
     `${object.userData.title} · applied ${texture.name}`;
 }
 
-const room = { halfSize: 10, wallThickness: 0.24, wallHeight: 5.2, doorWidth: 4.6, doorHeight: 3.3 };
+const room = { halfSize: 10, wallThickness: 0.24, wallHeight: 10.4, doorWidth: 4.6, doorHeight: 4.2 };
 
 function disposeTexturePhysicsWorld() {
   if (texturePhysicsWorld) texturePhysicsWorld.free();
@@ -577,6 +588,7 @@ function disposeTexturePhysicsWorld() {
   textureJoints = [];
   jointSelectionActive = false;
   jointFirstObject = null;
+  jointSelectionTarget = "objects";
 }
 
 function createTexturePhysicsWorld(RAPIER) {
@@ -684,6 +696,7 @@ function removeTextureJointsForObject(object) {
     if (entry.objectA !== object && entry.objectB !== object) continue;
     if (texturePhysicsWorld && entry.joint) {
       texturePhysicsWorld.removeImpulseJoint(entry.joint, true);
+      if (entry.anchorBody) texturePhysicsWorld.removeRigidBody(entry.anchorBody);
     }
     currentGroup?.remove(entry.helper);
     entry.helper.geometry.dispose();
@@ -709,12 +722,12 @@ function localPointForObject(object, worldPoint) {
     .applyQuaternion(object.quaternion.clone().invert());
 }
 
-function makeJointData(RAPIER, type, objectA, objectB, worldAnchor) {
+function makeJointData(RAPIER, type, objectA, objectB, worldAnchor, preferredAxis = null) {
   const anchorA = localPointForObject(objectA, worldAnchor);
   const anchorB = localPointForObject(objectB, worldAnchor);
-  const axisWorld = type === "prismatic"
+  const axisWorld = preferredAxis?.clone() ?? (type === "prismatic"
     ? new THREE.Vector3(1, 0, 0)
-    : new THREE.Vector3(0, 1, 0);
+    : new THREE.Vector3(0, 1, 0));
   const axisA = axisWorld.clone().applyQuaternion(objectA.quaternion.clone().invert());
 
   if (type === "fixed") {
@@ -759,6 +772,8 @@ async function connectTextureObjects(objectA, objectB) {
       return;
     }
     const { RAPIER } = ready;
+    constrainTextureObject(objectA);
+    constrainTextureObject(objectB);
     const bodyA = objectA.userData.rapierBody ?? createTextureObjectPhysicsBody(RAPIER, objectA);
     const bodyB = objectB.userData.rapierBody ?? createTextureObjectPhysicsBody(RAPIER, objectB);
     for (const [object, body] of [[objectA, bodyA], [objectB, bodyB]]) {
@@ -795,9 +810,92 @@ async function connectTextureObjects(objectA, objectB) {
   }
 }
 
+async function attachTextureObjectToSurface(object) {
+  const type = editorPanel.querySelector(".joint-setup select").value;
+  const surface = editorPanel.querySelector("[data-attach-surface]").value;
+  const jointStatus = editorPanel.querySelector(".joint-status");
+  jointStatus.textContent = "Snapping object to the selected surface and preparing its joint…";
+
+  try {
+    const ready = await ensureTexturePhysicsReady();
+    if (!ready || currentMode !== "textureLab" || !textureObjects.includes(object)) return;
+    const { RAPIER } = ready;
+    const edge = room.halfSize - room.wallThickness / 2;
+    let bounds = getObjectBounds(object);
+
+    // Snap the object's nearest face flush to the room surface before creating
+    // the joint, so the solver starts from a valid, non-penetrating pose.
+    if (surface === "floor") object.position.y += -0.04 - bounds.min.y;
+    if (surface === "back") object.position.z += (-edge) - bounds.min.z;
+    if (surface === "left") object.position.x += (-edge) - bounds.min.x;
+    if (surface === "right") object.position.x += edge - bounds.max.x;
+    constrainTextureObject(object);
+    bounds = getObjectBounds(object);
+
+    let anchor;
+    let axis;
+    if (surface === "floor") {
+      anchor = new THREE.Vector3(object.position.x, -0.04, object.position.z);
+      axis = type === "prismatic" ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    } else if (surface === "back") {
+      anchor = new THREE.Vector3(object.position.x, object.position.y, -edge);
+      axis = type === "prismatic" ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    } else if (surface === "left") {
+      anchor = new THREE.Vector3(-edge, object.position.y, object.position.z);
+      axis = type === "prismatic" ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+    } else {
+      anchor = new THREE.Vector3(edge, object.position.y, object.position.z);
+      axis = type === "prismatic" ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+    }
+
+    let body = object.userData.rapierBody ?? createTextureObjectPhysicsBody(RAPIER, object);
+    body.setTranslation({ x: object.position.x, y: object.position.y, z: object.position.z }, true);
+    body.setRotation({ x: object.quaternion.x, y: object.quaternion.y, z: object.quaternion.z, w: object.quaternion.w }, true);
+    body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+    body.setGravityScale(1, true);
+    body.wakeUp();
+
+    const anchorBody = texturePhysicsWorld.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(anchor.x, anchor.y, anchor.z)
+    );
+    const anchorEndpoint = { position: anchor.clone(), quaternion: new THREE.Quaternion() };
+    const jointData = makeJointData(RAPIER, type, object, anchorEndpoint, anchor, axis);
+    if (type === "prismatic") {
+      jointData.limitsEnabled = true;
+      jointData.limits = [-1.5, 1.5];
+    }
+    const joint = texturePhysicsWorld.createImpulseJoint(jointData, body, anchorBody, true);
+    const positions = new Float32Array(6);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const colors = { fixed: 0x9d8cff, revolute: 0x59d6c4, spherical: 0xffb86b, prismatic: 0x58bfff };
+    const helper = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: colors[type] }));
+    helper.frustumCulled = false;
+    currentGroup.add(helper);
+    textureJoints.push({ joint, objectA: object, objectB: anchorEndpoint, anchorBody, helper, type });
+    texturePhysicsEntries.push({ body, mesh: object });
+    textureObjects = textureObjects.filter((item) => item !== object);
+    selectable = textureObjects;
+    object.userData.physicsReleased = true;
+    object.userData.releasing = false;
+    if (selectedTextureObject === object) selectTextureObject(null);
+    transformControls.detach();
+    const surfaceNames = { floor: "floor", back: "back wall", left: "left wall", right: "right wall" };
+    const jointNames = { fixed: "Fixed", revolute: "Hinge", spherical: "Ball", prismatic: "Slider" };
+    jointStatus.textContent = `${jointNames[type]} joint attached to the ${surfaceNames[surface]}. The object is now simulated by Rapier.`;
+    statusText.textContent = `${object.userData.title} attached to the ${surfaceNames[surface]}.`;
+  } catch (error) {
+    console.error("Could not attach object to room surface:", error);
+    jointStatus.textContent = "Surface attachment failed; see the browser console.";
+  }
+}
+
 function finishJointSelection() {
   jointSelectionActive = false;
   jointFirstObject = null;
+  jointSelectionTarget = "objects";
   editorPanel.querySelector('[data-action="joint-mode"]').classList.remove("active");
   editorPanel.querySelector('[data-action="joint-cancel"]').hidden = true;
 }
@@ -806,6 +904,11 @@ function handleJointPick(object) {
   const jointStatus = editorPanel.querySelector(".joint-status");
   if (!textureObjects.includes(object)) {
     jointStatus.textContent = "Choose an editable object, not one already falling away.";
+    return;
+  }
+  if (jointSelectionTarget === "surface") {
+    finishJointSelection();
+    attachTextureObjectToSurface(object);
     return;
   }
   if (!jointFirstObject) {
@@ -1086,6 +1189,20 @@ function makeTextureLabScene() {
   floor.position.y = -0.04;
   currentGroup.add(floor);
   addTextureLabRoom();
+  const axisMarker = new THREE.AxesHelper(2.2);
+  axisMarker.position.set(-7.6, 0.03, -7.6);
+  currentGroup.add(axisMarker);
+  const axisLabels = [
+    ["X", new THREE.Vector3(-5.0, 0.12, -7.6), "#ff5b5b"],
+    ["Y", new THREE.Vector3(-7.6, 2.45, -7.6), "#62e58a"],
+    ["Z", new THREE.Vector3(-7.6, 0.12, -5.0), "#58aaff"],
+  ];
+  for (const [labelText, position, color] of axisLabels) {
+    const label = makeLabel(labelText, color);
+    label.position.copy(position);
+    label.scale.set(0.9, 0.25, 1);
+    currentGroup.add(label);
+  }
   addTextureObject("box");
   addTextureObject("sphere");
   addTextureObject("beam");
@@ -1112,10 +1229,21 @@ for (const button of editorPanel.querySelectorAll("[data-shape]")) {
 editorPanel.querySelector('[data-action="joint-mode"]').addEventListener("click", () => {
   jointSelectionActive = true;
   jointFirstObject = null;
+  jointSelectionTarget = "objects";
   selectTextureObject(null);
   editorPanel.querySelector('[data-action="joint-mode"]').classList.add("active");
   editorPanel.querySelector('[data-action="joint-cancel"]').hidden = false;
   editorPanel.querySelector(".joint-status").textContent = "Click the first object, then click the second.";
+});
+editorPanel.querySelector('[data-action="attach-room"]').addEventListener("click", () => {
+  jointSelectionActive = true;
+  jointFirstObject = null;
+  jointSelectionTarget = "surface";
+  selectTextureObject(null);
+  editorPanel.querySelector('[data-action="joint-mode"]').classList.add("active");
+  editorPanel.querySelector('[data-action="joint-cancel"]').hidden = false;
+  const surface = editorPanel.querySelector("[data-attach-surface]").selectedOptions[0].textContent.replace(/^Attach to /, "");
+  editorPanel.querySelector(".joint-status").textContent = `Click an object to attach it to the ${surface.toLowerCase()}.`;
 });
 editorPanel.querySelector('[data-action="joint-cancel"]').addEventListener("click", () => {
   finishJointSelection();

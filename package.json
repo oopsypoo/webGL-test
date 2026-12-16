@@ -15,5 +15,14 @@
   },
   "devDependencies": {
     "vite": "^8.4.4"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oopsypoo/webGL-test.git"
+  },
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/oopsypoo/webGL-test/issues"
+  },
+  "homepage": "https://github.com/oopsypoo/webGL-test#readme"
 }
