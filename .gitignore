@@ -1,0 +1,7 @@
+# node_modules is local do not upload
+node_modules
+
+#dist is for the apache-server it will be built locally
+dist/
+
+
